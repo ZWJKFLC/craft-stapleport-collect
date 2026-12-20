@@ -70,3 +70,5 @@ The store sends the customer IP, a transaction identifier, amount, merchant ID, 
 ## Verification
 
 Run `php tests/protocol.php` in this folder for offline signature, amount, gateway identity and test isolation checks. See [verification notes](VERIFICATION.md) for integration results and exclusions. [Report an issue](https://github.com/ZWJKFLC/craft-stapleport-collect/issues) without credentials or customer data.
+
+Need help with setup or a test payment? Use `/ask` in [Collect support on Discord](https://discord.gg/R2mCNM9GgT). Keep keys, checkout links and customer details private.
