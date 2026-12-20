@@ -1,0 +1,72 @@
+# Stapleport Collect
+
+Accept USDT on BNB Smart Chain for USD and EUR orders in Craft Commerce. Customers follow a link to a payment page on your gateway. The store checks the signed notification and queries that gateway before completing a purchase. You run the gateway and choose the receiving wallet. The plugin requires no wallet private key.
+
+This independent integration is maintained by Stapleport. [Try the testnet checkout](https://zwjkflc.github.io/collect-checkout/) or [learn how Collect works](https://collect.stapleport.com/).
+
+## Requirements
+
+- PHP 8.2+, Craft CMS 5.10+ and Craft Commerce 5.7+ within major version 5. Use a supported installation with security updates. Run `composer audit` before deploying and address any advisories. A fresh dependency resolution may be blocked by security advisories in Yii.
+- One HTTPS storefront at the domain root with the default Craft action trigger, clean URLs, a shared mutex across web servers, one Collect gateway and USD as payment currency. Make sure Craft recognizes HTTPS behind your proxy.
+- A separate [Collect EPay 0.1.0 gateway](https://collect.stapleport.com/downloads/stapleport-collect-epay-0.1.0.zip) with its bundled SDK and persistent database. Follow the included setup guide. [Optional interactive checkout](https://github.com/ZWJKFLC/collect-checkout/tree/main/checkout). The gateway needs outbound access to Collect and to the store's public IPv4 notification endpoint.
+
+## Install in an isolated test store
+
+1. Disable customer mail, fulfillment and any downstream automations. Use separate test databases, merchant ID, secret, treasury and domains. Set both the gateway and the plugin to testnet.
+2. From the Craft project root, use the plugin repository and a release tag.
+
+```sh
+composer config repositories.stapleport-collect vcs https://github.com/ZWJKFLC/craft-stapleport-collect
+composer require stapleport/stapleport-collect:^1.0
+php craft plugin/install stapleport-collect
+```
+
+For a downloaded archive, extract the directory containing this plugin's composer.json as `packages/stapleport-collect` under the Craft root. Use these commands instead.
+
+```sh
+composer config repositories.stapleport-collect path ./packages/stapleport-collect
+composer require 'stapleport/stapleport-collect:@dev'
+php craft plugin/install stapleport-collect
+```
+
+3. Set these environment variables in Craft. Use HTTPS origins with no trailing slash, path, port or query. Replace the sample domains and merchant ID. Supply STAPLEPORT_KEY through your secret manager using the gateway's EPAY_KEY, a dedicated random printable ASCII string of 32 to 128 characters without whitespace. Keep it out of source control, client code and logs.
+
+```dotenv
+STAPLEPORT_NETWORK=sp-testnet
+STAPLEPORT_SITE=https://shop.example.org
+STAPLEPORT_ORIGIN=https://pay.example.org
+STAPLEPORT_PID=72
+STAPLEPORT_KEY=
+```
+
+4. On EPay, set EPAY_NETWORK, EPAY_ORIGIN and EPAY_PID to match. Configure EPAY_DB, EPAY_KEY and EPAY_TREASURY on that host. Set the following exact URLs, replacing the shop domain.
+
+```dotenv
+EPAY_NOTIFY_URL=https://shop.example.org/actions/stapleport-collect/payment/notify
+EPAY_RETURN_URL=https://shop.example.org/actions/stapleport-collect/payment/back
+```
+
+Allow GET requests without a login or browser challenge. Preserve the original query string with no added parameters. Exclude both routes from caching and suppress query strings in access logs. An invalid notification should return HTTP 409 with `fail`. The return page is informational only.
+
+5. In Commerce settings open Gateways, create a gateway of type **Stapleport Collect**, choose **Purchase**, give it a unique handle and enable it on the storefront. Label the test method clearly. Render Commerce's gateway payment form and submit through the standard Commerce payment action. For AJAX checkout, follow the returned redirect URL.
+6. Create a small positive USD cart. On Stapleport Testnet (78756) pay only with free test USDSP. Check EPay for `test_paid` and verify Commerce retains a redirect transaction and an unpaid, incomplete cart. Test mode never sends a payment success notification. Never send real funds during this test.
+
+## EUR stores
+
+Set USD as a payment currency in Commerce and select it at checkout. Configure and maintain the USD per EUR rate in Commerce. Show the converted USD total before redirecting. At 1.125 USD per EUR a 0.96 EUR order costs 1.08 USDT. Checkout verifies the Commerce conversion and requires the amount converted back to cover the exact original balance. Transactions keep their original order amount, payment amount and rate so subsequent rate changes do not reprice an invoice. The plugin does not fetch or check the age of your rate.
+
+## Live operation and limitations
+
+For a separately configured live store and gateway, select `bsc` on both hosts. The rate is fixed at 1 USD per 1 USDT on BNB Smart Chain (56). Use only full purchases of positive whole-cent totals. This version has no external exchange-rate feed, saved payment methods, subscriptions, partial payments, authorization, capture or automated refunds. Network fees and treasury settlement costs are separate.
+
+Check the token, network, amount, address and expiry before sending. Coinbase Wallet has previously displayed a warning for Stapleport. Stop and investigate any wallet or browser warning. Never bypass it.
+
+A browser return cannot mark an order paid. EPay uses its legacy MD5 signature over HTTPS. The plugin additionally checks the gateway's order API for the original merchant, references, network, asset, USD-equivalent amount and paid state. A successful notification returns HTTP 200 with `success`. Use Commerce's paid order state for fulfillment. Never fulfill on redirect or a transaction reference alone.
+
+The cart can change while the customer is away. The plugin checks the cart number, gateway, totals, line item identifiers, options, quantities and prices again. It does not reserve inventory or freeze addresses. Repeated checkout submissions may create separate invoices. Do not pay twice. Manually reconcile duplicate, late, underpaid, changed or missing orders and any rejected notifications against the EPay records. Keep gateway settings stable until outstanding invoices are resolved. Merchant staff handle refunds manually.
+
+The store sends the customer IP, a transaction identifier, amount, merchant ID, callback URLs and a generic product label to your EPay server. Review your privacy disclosures, gateway retention and public blockchain exposure before launch.
+
+## Verification
+
+Run `php tests/protocol.php` in this folder for offline signature, amount, gateway identity and test isolation checks. See [verification notes](VERIFICATION.md) for integration results and exclusions. [Report an issue](https://github.com/ZWJKFLC/craft-stapleport-collect/issues) without credentials or customer data.

@@ -1,0 +1,21 @@
+{
+    "name": "stapleport/stapleport-collect",
+    "description": "Accept USDT on BNB Smart Chain for USD and EUR orders in Craft Commerce through a self-hosted Stapleport Collect gateway.",
+    "type": "craft-plugin",
+    "license": "MIT",
+    "keywords": ["craftcms", "commerce", "gateway", "payments", "USDT"],
+    "authors": [{"name": "Stapleport", "homepage": "https://stapleport.com"}],
+    "require": {
+        "php": "^8.2",
+        "craftcms/cms": "^5.10",
+        "craftcms/commerce": "^5.7"
+    },
+    "autoload": {"psr-4": {"Stapleport\\Collect\\": "src/"}},
+    "extra": {
+        "name": "Stapleport Collect",
+        "handle": "stapleport-collect",
+        "class": "Stapleport\\Collect\\Plugin",
+        "documentationUrl": "https://github.com/ZWJKFLC/craft-stapleport-collect#readme",
+        "changelogUrl": "https://raw.githubusercontent.com/ZWJKFLC/craft-stapleport-collect/main/CHANGELOG.md"
+    }
+}

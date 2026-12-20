@@ -1,0 +1,8 @@
+# Verification
+
+Local integration checks on 2026-12-20 used PHP 8.5, Craft CMS 5.12.6, Commerce 5.7.11 and MariaDB 10.11.14. The extension was installed with a Composer path repository, enabled in Craft, registered in Commerce and saved as a Purchase gateway. The test store used a custom line item and the Commerce payment service. A local test transport routed EPay requests to loopback. The HTTP fixture simulated TLS termination.
+
+- Real Stapleport Testnet (78756) payments used temporary wallets and free native test USDSP. The initial 0.94 USDSP transfer was in block 933, transaction `0x26490429487119e83d6676b754b442b6b491238c1f071490ff49015f505a1192`. A numbered cart for 0.96 USDSP was paid in block 935, transaction `0x073383b56a6d8f12da3926497a3cc943163c50b98f5217bfad4fc81bbf8ee05b`. Both runs returned test_paid with zero merchant notifications. Commerce retained the redirect status, no paid date and incomplete orders. These transfers preceded the EUR addition.
+- With simulated BSC settlement, Commerce processed a USD 0.96 order and an EUR 0.96 order at 1.125 USD per EUR. The latter persisted USD 1.08 as the payment amount. Each signed HTTP notification succeeded twice with one successful child transaction. Adding a duplicate merchant ID returned HTTP 409. Calling completion without an authenticated notification did not return success.
+- The isolated lab allowed dependency resolution for testing despite 11 Composer advisories on Yii 2.0.55. Follow the security policy of your store and verify dependency updates before deployment.
+- No live BSC transfer, production store, public TLS setup, browser checkout or external fulfillment was tested.
