@@ -51,7 +51,7 @@ final readonly class EPay
             'notify_url' => $this->notify,
             'return_url' => $this->back,
         ]);
-        self::check(self::validId($result['trade_no'] ?? null));
+        self::check(($result['checkout_check'] ?? null) === true && self::validId($result['trade_no'] ?? null));
         self::check((bool) preg_match('~^'.preg_quote($this->origin, '~').'/pay/[0-9a-f]{32}$~D', $result['payurl'] ?? ''));
 
         return $result;
@@ -59,19 +59,30 @@ final readonly class EPay
 
     public function notification(string $query): array
     {
-        self::check($this->network === 'bsc' && strlen($query) <= 8192);
+        self::check($this->network === 'bsc');
+        return $this->verify($query, false);
+    }
+
+    public function checkout(string $body): array
+    {
+        return $this->verify($body, true);
+    }
+
+    private function verify(string $query, bool $checkout): array
+    {
+        self::check(strlen($query) <= 8192);
         $fields = [];
         foreach (explode('&', $query) as $pair) {
             $parts = explode('=', $pair, 2);
             self::check(count($parts) === 2 && ! isset($fields[$parts[0]]));
             $fields[$parts[0]] = urldecode($parts[1]);
         }
-        self::check(count($fields) === 9
+        self::check(count($fields) === ($checkout ? 8 : 9)
             && ($fields['sign_type'] ?? null) === 'MD5'
             && ($fields['pid'] ?? null) === $this->pid
-            && ($fields['type'] ?? null) === 'usdt'
-            && ($fields['name'] ?? null) === 'Commerce order'
-            && ($fields['trade_status'] ?? null) === 'TRADE_SUCCESS'
+            && ($fields['type'] ?? null) === $this->asset
+            && ($checkout || ($fields['name'] ?? null) === 'Commerce order')
+            && ($fields['trade_status'] ?? null) === ($checkout ? 'CHECKOUT' : 'TRADE_SUCCESS')
             && self::validId($fields['trade_no'] ?? null)
             && self::validId($fields['out_trade_no'] ?? null)
             && isset($fields['money'], $fields['sign'])

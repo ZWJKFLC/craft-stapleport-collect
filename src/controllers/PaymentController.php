@@ -11,7 +11,29 @@ use Throwable;
 
 final class PaymentController extends Controller
 {
-    protected array|bool|int $allowAnonymous = ['notify', 'back'];
+    protected array|bool|int $allowAnonymous = ['notify', 'back', 'checkout'];
+
+    public function beforeAction($action): bool
+    {
+        if ($action->id === 'checkout') {
+            $this->enableCsrfValidation = false;
+        }
+        return parent::beforeAction($action);
+    }
+
+    public function actionCheckout(): Response
+    {
+        $this->response->getHeaders()->set('Content-Type', 'text/plain; charset=UTF-8');
+        $this->response->getHeaders()->set('Cache-Control', 'private, no-store');
+        try {
+            if ($this->request->getIsPost() && $this->request->getIsSecureConnection()
+                && $this->request->getHeaders()->get('X-Collect-Checkout') === '1') {
+                return $this->asRaw(Gateway::payable($this->request->getRawBody()) ? 'payable' : 'blocked');
+            }
+        } catch (Throwable) {
+        }
+        return $this->asRaw('unavailable')->setStatusCode(503);
+    }
 
     public function actionNotify(): Response
     {

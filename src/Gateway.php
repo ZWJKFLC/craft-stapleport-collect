@@ -12,6 +12,7 @@ use craft\commerce\models\payments\OffsitePaymentForm;
 use craft\commerce\models\PaymentSource;
 use craft\commerce\models\Transaction;
 use craft\commerce\Plugin as Commerce;
+use craft\commerce\services\Payments;
 use craft\helpers\App;
 use craft\web\Response;
 use Throwable;
@@ -20,21 +21,23 @@ use yii\base\NotSupportedException;
 final class Gateway extends \craft\commerce\base\Gateway
 {
     private static ?string $confirmed = null;
+    private static ?EPay $confirmingClient = null;
 
     public static function displayName(): string { return 'Stapleport Collect'; }
     public function getPaymentTypeOptions(): array { return ['purchase' => 'Purchase']; }
     public function getPaymentFormModel(): BasePaymentForm { return new OffsitePaymentForm(); }
 
-    private static function client(): EPay
+    private static function client(bool $previous = false): EPay
     {
         $site = (string)App::env('STAPLEPORT_SITE');
         EPay::check(!parse_url($site, PHP_URL_PATH));
+        $prefix = $previous ? 'STAPLEPORT_PREVIOUS_' : 'STAPLEPORT_';
 
         return new EPay(
-            (string)App::env('STAPLEPORT_NETWORK'),
-            (string)App::env('STAPLEPORT_PID'),
-            (string)App::env('STAPLEPORT_KEY'),
-            (string)App::env('STAPLEPORT_ORIGIN'),
+            (string)App::env($prefix.'NETWORK'),
+            (string)App::env($prefix.'PID'),
+            (string)App::env($prefix.'KEY'),
+            (string)App::env($prefix.'ORIGIN'),
             $site.'/actions/stapleport-collect/payment/notify',
             $site.'/actions/stapleport-collect/payment/back',
             static function (string $url, array $fields): array {
@@ -70,7 +73,7 @@ final class Gateway extends \craft\commerce\base\Gateway
     private static function snapshot(Transaction $tx, EPay $client): string
     {
         $order = $tx->getOrder();
-        EPay::check($order && !$order->isCompleted && !$order->datePaid && $order->id && $order->number
+        EPay::check($order && !$order->isCompleted && !$order->datePaid && !$order->orderStatusId && $order->id && $order->number
             && $tx->orderId === $order->id && $tx->gatewayId === $order->gatewayId
             && $tx->type === 'purchase' && !$tx->parentId && $tx->getGateway() instanceof self
             && in_array($order->currency, ['USD', 'EUR'], true) && $order->paymentCurrency === 'USD'
@@ -95,12 +98,21 @@ final class Gateway extends \craft\commerce\base\Gateway
 
     public function purchase(Transaction $transaction, BasePaymentForm $form): RequestResponseInterface
     {
+        $ownsLock = false;
         try {
             $request = Craft::$app->getRequest();
-            EPay::check($request->getIsSecureConnection());
+            EPay::check($request->getIsSecureConnection() && $this->getIsFrontendEnabled() === true);
             $client = self::client();
-            $code = self::snapshot($transaction, $client);
             $order = $transaction->getOrder();
+            EPay::check($order && $order->number && $order->id);
+            $mutex = Craft::$app->getMutex();
+            $lock = 'order:'.$order->number;
+            if (!$mutex->isAcquired($lock)) {
+                EPay::check($mutex->acquire($lock, 2));
+                $ownsLock = true;
+            }
+            $code = self::snapshot($transaction, $client);
+            EPay::check(self::uniqueCheckout($transaction));
             if ($transaction->currency === 'EUR') {
                 $commerce = Commerce::getInstance();
                 $converted = $commerce->getPaymentCurrencies()->convertAmount(
@@ -110,16 +122,81 @@ final class Gateway extends \craft\commerce\base\Gateway
                 EPay::check($converted->equals($commerce->getCurrencies()->getTeller('USD')->convertToMoney($transaction->paymentAmount)));
             }
             $invoice = $client->create($transaction->hash, EPay::amount((string)$transaction->paymentAmount), $request->getUserIP());
+            if ($ownsLock) {
+                $payments = Commerce::getInstance()->getPayments();
+                $release = static function ($event) use (&$release, $payments, $transaction, $mutex, $lock): void {
+                    if ($event->transaction === $transaction) {
+                        $payments->off(Payments::EVENT_AFTER_PROCESS_PAYMENT, $release);
+                        $mutex->release($lock);
+                    }
+                };
+                $payments->on(Payments::EVENT_AFTER_PROCESS_PAYMENT, $release);
+                $ownsLock = false;
+            }
             return new Result($code, 'Awaiting '.strtoupper($client->asset), $invoice['trade_no'], $invoice['payurl']);
         } catch (Throwable) {
-            return new Result('unavailable', 'Could not open Stapleport checkout. Contact the store before retrying.');
+            return new Result('unavailable', 'Could not open another Stapleport checkout. Do not pay twice. Contact the store before retrying.');
+        } finally {
+            if ($ownsLock) {
+                $mutex->release($lock);
+            }
+        }
+    }
+
+    private static function uniqueCheckout(Transaction $transaction): bool
+    {
+        foreach (Commerce::getInstance()->getTransactions()->getAllTransactionsByOrderId($transaction->orderId) as $other) {
+            if ($other->hash !== $transaction->hash && !$other->parentId && $other->type === 'purchase'
+                && $other->status === 'redirect' && $other->getGateway() instanceof self) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static function incoming(string $message, bool $checkout): array
+    {
+        foreach ([false, true] as $previous) {
+            try {
+                $client = self::client($previous);
+                $fields = $checkout ? $client->checkout($message) : $client->notification($message);
+                return [$client, $fields];
+            } catch (\UnexpectedValueException) {
+            }
+        }
+        throw new \UnexpectedValueException('Collect validation failed.');
+    }
+
+    public static function payable(string $body): bool
+    {
+        [$client, $fields] = self::incoming($body, true);
+        $transactions = Commerce::getInstance()->getTransactions();
+        $tx = $transactions->getTransactionByHash($fields['out_trade_no']);
+        EPay::check($tx !== null);
+        $order = $tx->getOrder();
+        if (!$order || !$order->number) {
+            return false;
+        }
+        $mutex = Craft::$app->getMutex();
+        $lock = 'order:'.$order->number;
+        EPay::check($mutex->acquire($lock, 2));
+        try {
+            $tx = $transactions->getTransactionByHash($fields['out_trade_no']);
+            return $tx && $tx->status === 'redirect' && $tx->reference === $fields['trade_no']
+                && $tx->getGateway() instanceof self && $tx->getGateway()->getIsFrontendEnabled() === true
+                && !$transactions->isTransactionSuccessful($tx) && self::uniqueCheckout($tx)
+                && EPay::amount((string)$tx->paymentAmount) === $fields['money']
+                && $tx->code === self::snapshot($tx, $client);
+        } catch (\UnexpectedValueException) {
+            return false;
+        } finally {
+            $mutex->release($lock);
         }
     }
 
     public static function notify(string $query): bool
     {
-        $client = self::client();
-        $fields = $client->notification($query);
+        [$client, $fields] = self::incoming($query, false);
         $commerce = Commerce::getInstance();
         $transactions = $commerce->getTransactions();
         $tx = $transactions->getTransactionByHash($fields['out_trade_no']);
@@ -138,18 +215,20 @@ final class Gateway extends \craft\commerce\base\Gateway
             EPay::check($tx->code === self::snapshot($tx, $client));
             $client->confirm($tx->hash, $tx->reference, $fields['money']);
             self::$confirmed = $tx->hash;
+            self::$confirmingClient = $client;
             $error = null;
             return $commerce->getPayments()->completePayment($tx, $error);
         } finally {
             self::$confirmed = null;
+            self::$confirmingClient = null;
             $mutex->release($lock);
         }
     }
 
     public function completePurchase(Transaction $transaction): RequestResponseInterface
     {
-        if (self::$confirmed !== null && self::$confirmed === $transaction->hash
-            && $transaction->code === self::snapshot($transaction, self::client())) {
+        if (self::$confirmed !== null && self::$confirmed === $transaction->hash && self::$confirmingClient
+            && $transaction->code === self::snapshot($transaction, self::$confirmingClient)) {
             return new Result('paid', 'USDT payment confirmed', $transaction->reference);
         }
         return new Result('unverified', 'Payment has not been verified.');

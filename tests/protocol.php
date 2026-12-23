@@ -55,7 +55,21 @@ foreach ([
     $response = [$field => $wrong] + $paid;
     rejects(fn () => $gateway->confirm($reference, $trade, '12.50'));
 }
-$response = ['code' => 1, 'trade_no' => $trade, 'payurl' => 'https://pay.example.org.evil.example/pay/'.$trade];
+$checkout = "money=12.50&out_trade_no=$reference&pid=1234&trade_no=$trade&trade_status=CHECKOUT&type=usdt";
+$preflight = $checkout.'&sign_type=MD5&sign='.md5($checkout.$key);
+EPay::check($gateway->checkout($preflight)['trade_no'] === $trade);
+rejects(fn () => $gateway->notification($preflight));
+rejects(fn () => $gateway->checkout($query));
+rejects(fn () => $gateway->checkout($preflight.'&pid=1234'));
+rejects(fn () => $gateway->checkout(str_replace('12.50', '11.50', $preflight)));
+rejects(fn () => $test->checkout($preflight));
+$sandbox = str_replace('=usdt', '=usdsp', $checkout);
+EPay::check($test->checkout($sandbox.'&sign_type=MD5&sign='.md5($sandbox.$key))['type'] === 'usdsp');
+$response = ['code' => 1, 'trade_no' => $trade, 'payurl' => $origin.'/pay/'.$trade];
+rejects(fn () => $gateway->create($reference, '12.50', '127.0.0.1'));
+$response['checkout_check'] = true;
+EPay::check($gateway->create($reference, '12.50', '127.0.0.1')['trade_no'] === $trade);
+$response['payurl'] = 'https://pay.example.org.evil.example/pay/'.$trade;
 rejects(fn () => $gateway->create($reference, '12.50', '127.0.0.1'));
 foreach (['', '0', '0.00', '-1.00', '1.001', '1e4', '1.00 ', '01', '1000000000000'] as $bad) {
     rejects(fn () => EPay::amount($bad));
