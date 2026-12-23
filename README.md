@@ -8,7 +8,7 @@ This independent integration is maintained by Stapleport. [Try the testnet check
 
 - PHP 8.2+, Craft CMS 5.10+ and Craft Commerce 5.7+ within major version 5. Use a supported installation with security updates. Run `composer audit` before deploying and address any advisories. A fresh dependency resolution may be blocked by security advisories in Yii.
 - One HTTPS storefront at the domain root with the default Craft action trigger, clean URLs, a shared mutex across web servers, one Collect gateway and USD as payment currency. Make sure Craft recognizes HTTPS behind your proxy.
-- A separate [Collect EPay 0.1.1 gateway](https://github.com/ZWJKFLC/collect-downloads/releases/download/2026-12-23/stapleport-collect-epay-0.1.1.zip) with its bundled SDK and persistent database. Follow the included setup guide. [Optional interactive checkout](https://github.com/ZWJKFLC/collect-checkout/tree/main/checkout). The gateway needs outbound access to Collect and to the store's public IPv4 notification endpoint.
+- A separate [Collect EPay 0.1.2 gateway](https://github.com/ZWJKFLC/collect-downloads/releases/download/2026-12-23.2/stapleport-collect-epay-0.1.2.zip) with its bundled SDK and persistent database. Follow the included setup guide. [Optional interactive checkout](https://github.com/ZWJKFLC/collect-checkout/tree/main/checkout). The gateway needs outbound access to Collect and to the store's public IPv4 notification endpoint.
 
 ## Install in an isolated test store
 
@@ -17,7 +17,7 @@ This independent integration is maintained by Stapleport. [Try the testnet check
 
 ```sh
 composer config repositories.stapleport-collect vcs https://github.com/ZWJKFLC/craft-stapleport-collect
-composer require stapleport/stapleport-collect:^1.0.1
+composer require stapleport/stapleport-collect:^1.0.2
 php craft plugin/install stapleport-collect
 ```
 
@@ -54,9 +54,11 @@ Allow GET requests to the notification and return URLs without a login or browse
 5. In Commerce settings open Gateways, create a gateway of type **Stapleport Collect**, choose **Purchase**, give it a unique handle and enable it on the storefront. Label the test method clearly. Render Commerce's gateway payment form and submit through the standard Commerce payment action. For AJAX checkout, follow the returned redirect URL.
 6. Create a small positive USD cart. On Stapleport Testnet (78756) pay only with free test USDSP. Check EPay for `test_paid` and verify Commerce retains a redirect transaction and an unpaid, incomplete cart. Test mode never sends a payment success notification. Never send real funds during this test.
 
-## Upgrade to 1.0.1
+## Upgrade to 1.0.2
 
-Pause new Collect purchases. Back up both databases. Update the plugin, clear the store cache and upgrade the gateway to EPay 0.1.1 with the checkout URL above. Update the optional interactive checkout at the same time. Keep the original merchant settings and gateway database. Verify a test order before reopening. Without a gateway reporting `checkout_check=true` new checkouts fail closed. Older gateway installations still serving old links need this upgrade too.
+This release also works with Collect EPay 0.1.1. Install the new plugin using Composer and run `php craft up` as part of your normal deployment. Keep your current order history and gateway configuration.
+
+Pause new Collect purchases. Back up both databases. Update the plugin, clear the store cache and upgrade the gateway to EPay 0.1.2 with the checkout URL above. Update the optional interactive checkout at the same time. Keep the original merchant settings and gateway database. Verify a test order before reopening. Without a gateway reporting `checkout_check=true` new checkouts fail closed. Older gateway installations still serving old links need this upgrade too.
 
 Keep credentials stable until all invoices are reconciled. If rotation is unavoidable, keep the previous gateway online with its original settings and database. Use a separate gateway, ID and key for new payments. For the transition, configure `STAPLEPORT_PREVIOUS_NETWORK`, `STAPLEPORT_PREVIOUS_ORIGIN`, `STAPLEPORT_PREVIOUS_PID` and `STAPLEPORT_PREVIOUS_KEY` on the store with the previous trusted values. This keeps the original invoices payable and allows verified live notifications for them. Remove the four settings once reconciled. Never reuse a compromised key. Reconcile those orders manually. Keep test and live stores separate.
 
@@ -75,6 +77,12 @@ A browser return cannot mark an order paid. EPay uses its legacy MD5 signature o
 The cart can change while the customer is away. The plugin checks the cart number, gateway, totals, line item identifiers, options, quantities and prices again. It does not reserve inventory or freeze addresses. Commerce blocks a second Collect invoice for the same cart while a redirect exists. Recover the original link or reconcile it before starting a new cart. Older carts with multiple redirects need manual review. Manually reconcile duplicate, late, underpaid, changed or missing orders and any rejected notifications against the EPay records. Keep gateway settings stable until outstanding invoices are resolved. Merchant staff handle refunds manually.
 
 The store sends the customer IP, a transaction identifier, amount, merchant ID, callback URLs and a generic product label to your EPay server. Review your privacy disclosures, gateway retention and public blockchain exposure before launch.
+
+## Recover an interrupted order
+
+If Commerce shows a successful child purchase while the order is incomplete, pause fulfillment for that order. Keep the original transaction. EPay can deliver the signed notification again. The plugin rechecks the original invoice and matches the recorded purchase, gateway, amount, currency, rate and line items before asking Commerce to finish the order. Replays never create a second successful charge. Check both the completion flag and paid date.
+
+If delivery fails, search Craft logs for `Review Collect order` and check the numeric order ID. Verify EPay and Commerce against each other, including previous credentials if those were rotated. Changed orders and conflicting purchases need manual reconciliation. Never trigger a new payment to repair an existing order. If the order already completed, check inventory, shipping and downstream services separately. The plugin does not replay those external actions.
 
 ## Verification
 

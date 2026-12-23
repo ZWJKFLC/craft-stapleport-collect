@@ -1,5 +1,9 @@
 # Verification
 
+## Version 1.0.2
+
+The isolated USD and EUR fixtures below also interrupted the transaction immediately after Commerce inserted the successful child. They replayed the notification with and without a saved payment date, verified one paid child and one order completion event, and rejected edits to the gateway, line items or child reference. Changing the EUR conversion before issuance blocked the stale request. Changing it after issuance preserved the signed invoice amount. A loopback EPay 0.1.2 gateway with simulated invoice issuance accepted the PHP client's signed creation and order query. No external fulfillment service or real funds were involved.
+
 ## Version 1.0.1
 
 On 2026-12-23 the offline protocol checks and two isolated Commerce runs passed with PHP 8.5.13, Craft CMS 5.12.6, Commerce 5.7.11 and MariaDB 10.11.14. Both used the real Commerce payment service, a local database and a simulated HTTP transport. They exercised the checkout action, duplicate purchase prevention, changed carts and currencies, switched gateways, a successful built-in Dummy payment, previous credentials, signed live notification handling and replay. Each verified payment produced one successful transaction. Neither run used public HTTPS, a browser, concurrent workers or a blockchain transfer.

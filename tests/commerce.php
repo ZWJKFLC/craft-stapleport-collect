@@ -8,11 +8,13 @@ use craft\commerce\errors\PaymentException;
 use craft\commerce\gateways\Dummy;
 use craft\commerce\models\LineItem;
 use craft\commerce\Plugin as Commerce;
+use craft\commerce\records\Transaction as TransactionRecord;
 use GuzzleHttp\Client;
 use GuzzleHttp\Promise\FulfilledPromise;
 use GuzzleHttp\Psr7\Response;
 use Stapleport\Collect\EPay;
 use Stapleport\Collect\Gateway;
+use yii\base\Event;
 
 if (PHP_SAPI !== 'cli' || getenv('COLLECT_DISPOSABLE_STORE') !== '1') {
     exit(1);
@@ -80,6 +82,15 @@ try {
     $item->setOrder($order);
     $order->addLineItem($item);
     EPay::check($app->getElements()->saveElement($order) && $gateway->availableForUseWithOrder($order));
+    if ($currency === 'EUR') {
+        $stale = $commerce->getTransactions()->createTransaction($order);
+        $usd = $commerce->getPaymentCurrencies()->getPaymentCurrencyByIso('USD', 1);
+        $oldRate = $usd->rate;
+        $usd->rate = 1.25;
+        $expired = $gateway->purchase($stale, $gateway->getPaymentFormModel());
+        EPay::check(!$expired->isRedirect() && !$expired->isSuccessful() && !$calls);
+        $usd->rate = $oldRate;
+    }
     $commerce->getPayments()->processPayment($order, $gateway->getPaymentFormModel(), $redirect, $tx);
     EPay::check($tx->status === 'redirect' && $redirect === 'https://pay.example.org/pay/'.$trade);
     EPay::check(!$gateway->completePurchase($tx)->isSuccessful() && !$app->getMutex()->isAcquired('order:'.$order->number));
@@ -161,13 +172,74 @@ try {
     foreach ($config as $name => $value) {
         $env('STAPLEPORT_PREVIOUS_'.$name, $value);
     }
+    if ($currency === 'EUR') {
+        $usd->rate = 1.25;
+    }
     EPay::check(Gateway::payable($preflight));
-    EPay::check(Gateway::notify($signed(false)) && Gateway::notify($signed(false)) && count($calls) === 2);
+    foreach ([false, true] as $paymentDateSaved) {
+        $checkpoint = $db->beginTransaction();
+        $interrupt = static function ($event): void {
+            if ($event->sender->status === 'success') {
+                throw new RuntimeException('Power loss after payment insert');
+            }
+        };
+        $completed = 0;
+        $countCompletion = static function ($event) use (&$completed, $order): void {
+            if ($event->sender->id === $order->id) {
+                $completed++;
+            }
+        };
+        Event::on(Order::class, Order::EVENT_AFTER_COMPLETE_ORDER, $countCompletion);
+        try {
+            Event::on(TransactionRecord::class, TransactionRecord::EVENT_AFTER_INSERT, $interrupt);
+            try {
+                Gateway::notify($signed(false));
+                throw new LogicException('Interruption did not occur.');
+            } catch (RuntimeException $e) {
+                EPay::check($e->getMessage() === 'Power loss after payment insert');
+            } finally {
+                Event::off(TransactionRecord::class, TransactionRecord::EVENT_AFTER_INSERT, $interrupt);
+                if ($app->getMutex()->isAcquired('commerceTransaction:'.$tx->hash)) {
+                    $app->getMutex()->release('commerceTransaction:'.$tx->hash);
+                }
+            }
+            EPay::check($transactions->isTransactionSuccessful($tx) && $completed === 0 && !Gateway::payable($preflight));
+            if ($paymentDateSaved) {
+                $db->createCommand()->update('{{%commerce_orders}}', ['datePaid'=>gmdate('Y-m-d H:i:s')], ['id'=>$order->id])->execute();
+            }
+            foreach ([
+                ['{{%commerce_orders}}', ['gatewayId'=>1], ['id'=>$order->id]],
+                ['{{%commerce_lineitems}}', ['qty'=>2], ['orderId'=>$order->id]],
+                ['{{%commerce_transactions}}', ['reference'=>bin2hex(random_bytes(16))], ['parentId'=>$tx->id]],
+            ] as [$table, $values, $where]) {
+                $changed = $db->beginTransaction();
+                try {
+                    EPay::check($db->createCommand()->update($table, $values, $where)->execute() === 1);
+                    Gateway::notify($signed(false));
+                    throw new LogicException('Changed payment recovered.');
+                } catch (UnexpectedValueException) {
+                    EPay::check(!$transactions->getTransactionByHash($tx->hash)->getOrder()->isCompleted && !$completed);
+                } finally {
+                    $changed->rollBack();
+                }
+            }
+            $before = count($calls);
+            EPay::check(Gateway::notify($signed(false)) && Gateway::notify($signed(false)));
+            $saved = $transactions->getTransactionByHash($tx->hash)->getOrder();
+            EPay::check($completed === 1 && count($calls) === $before + 1 && $saved->isCompleted && $saved->datePaid
+                && count($transactions->getChildrenByTransactionId($tx->id)) === 1 && $saved->getTotalPaid() === $tx->amount);
+        } finally {
+            Event::off(Order::class, Order::EVENT_AFTER_COMPLETE_ORDER, $countCompletion);
+            $checkpoint->rollBack();
+        }
+    }
+    $before = count($calls);
+    EPay::check(Gateway::notify($signed(false)) && Gateway::notify($signed(false)) && count($calls) === $before + 1);
     EPay::check(!Gateway::payable($preflight));
     $paid = $transactions->getTransactionByHash($tx->hash)->getOrder();
     $success = array_filter($transactions->getAllTransactionsByOrderId($order->id), static fn($row) => $row->status === 'success');
     EPay::check($paid->isCompleted && $paid->datePaid && count($success) === 1);
-    echo "PASS Craft $currency redirect, repeat, preflight, gateway, completion, currency, cart edit, rotation and replay\n";
+    echo "PASS Craft $currency redirect, repeat, preflight, gateway, completion, currency, cart edit, rotation, recovery and replay\n";
 } catch (Throwable $e) {
     $error = $e->getMessage().' '.basename($e->getFile()).':'.$e->getLine();
     foreach (array_slice($e->getTrace(), 0, 4) as $frame) {

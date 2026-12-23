@@ -70,15 +70,16 @@ final class Gateway extends \craft\commerce\base\Gateway
         }
     }
 
-    private static function snapshot(Transaction $tx, EPay $client): string
+    private static function snapshot(Transaction $tx, EPay $client, bool $recorded = false): string
     {
         $order = $tx->getOrder();
-        EPay::check($order && !$order->isCompleted && !$order->datePaid && !$order->orderStatusId && $order->id && $order->number
+        EPay::check($order && !$order->isCompleted && !$order->dateOrdered && ($recorded || !$order->datePaid)
+            && !$order->orderStatusId && $order->id && $order->number
             && $tx->orderId === $order->id && $tx->gatewayId === $order->gatewayId
             && $tx->type === 'purchase' && !$tx->parentId && $tx->getGateway() instanceof self
             && in_array($order->currency, ['USD', 'EUR'], true) && $order->paymentCurrency === 'USD'
             && $tx->currency === $order->currency && $tx->paymentCurrency === 'USD'
-            && $order->getTotalPrice() === $tx->amount && $order->getOutstandingBalance() === $tx->amount
+            && $order->getTotalPrice() === $tx->amount && $order->getOutstandingBalance() === ($recorded ? 0.0 : $tx->amount)
             && $tx->paymentRate > 0 && is_finite($tx->paymentRate)
             && ($tx->currency !== 'USD' || $tx->amount === $tx->paymentAmount));
         $payment = EPay::amount((string)$tx->paymentAmount);
@@ -209,18 +210,58 @@ final class Gateway extends \craft\commerce\base\Gateway
         EPay::check($mutex->acquire($lock, 2));
         try {
             $tx = $transactions->getTransactionByHash($fields['out_trade_no']);
+            EPay::check($tx && $tx->getOrder()?->number === $number && $tx->getGateway() instanceof self
+                && $tx->reference === $fields['trade_no'] && $tx->status === 'redirect'
+                && EPay::amount((string)$tx->paymentAmount) === $fields['money']);
             if ($transactions->isTransactionSuccessful($tx)) {
-                return $tx->getOrder()->isCompleted && $tx->getOrder()->datePaid !== null;
+                if (!$tx->getOrder()->isCompleted) {
+                    self::finishRecordedPurchase($tx, $client);
+                }
+            } else {
+                EPay::check($tx->code === self::snapshot($tx, $client));
+                $client->confirm($tx->hash, $tx->reference, $fields['money']);
+                self::$confirmed = $tx->hash;
+                self::$confirmingClient = $client;
+                $error = null;
+                EPay::check($commerce->getPayments()->completePayment($tx, $error));
             }
-            EPay::check($tx->code === self::snapshot($tx, $client));
-            $client->confirm($tx->hash, $tx->reference, $fields['money']);
-            self::$confirmed = $tx->hash;
-            self::$confirmingClient = $client;
-            $error = null;
-            return $commerce->getPayments()->completePayment($tx, $error);
+            $saved = $commerce->getOrders()->getOrderById($tx->orderId);
+            EPay::check($saved && $saved->isCompleted && $saved->datePaid !== null);
+            return true;
+        } catch (Throwable $exception) {
+            if ($tx && $transactions->isTransactionSuccessful($tx)) {
+                Craft::warning('Review Collect order '.$tx->orderId.' before retrying fulfillment. A payment was already recorded.', __METHOD__);
+            }
+            throw $exception;
         } finally {
             self::$confirmed = null;
             self::$confirmingClient = null;
+            $mutex->release($lock);
+        }
+    }
+
+    private static function finishRecordedPurchase(Transaction $parent, EPay $client): void
+    {
+        $mutex = Craft::$app->getMutex();
+        $lock = 'commerceTransaction:'.$parent->hash;
+        EPay::check($mutex->acquire($lock, 2));
+        try {
+            $transactions = Commerce::getInstance()->getTransactions();
+            $rows = $transactions->getAllTransactionsByOrderId($parent->orderId);
+            $successful = array_values(array_filter($rows, static fn(Transaction $row): bool => $row->status === 'success'));
+            EPay::check(count($successful) === 1 && !array_filter($rows, static fn(Transaction $row): bool =>
+                $row->id !== $parent->id && in_array($row->status, ['pending', 'processing', 'redirect'], true)));
+            $child = $successful[0];
+            EPay::check($child->parentId === $parent->id && $child->type === 'purchase' && $child->code === 'paid'
+                && $child->gatewayId === $parent->gatewayId && $child->reference === $parent->reference
+                && $child->amount === $parent->amount && $child->currency === $parent->currency
+                && $child->paymentAmount === $parent->paymentAmount && $child->paymentCurrency === $parent->paymentCurrency
+                && $child->paymentRate === $parent->paymentRate);
+            $client->confirm($parent->hash, $parent->reference, EPay::amount((string)$parent->paymentAmount));
+            $tx = $transactions->getTransactionByHash($parent->hash);
+            EPay::check($tx && $tx->id === $parent->id && $tx->code === self::snapshot($tx, $client, true));
+            $tx->getOrder()->updateOrderPaidInformation();
+        } finally {
             $mutex->release($lock);
         }
     }
