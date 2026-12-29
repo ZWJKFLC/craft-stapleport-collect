@@ -5,6 +5,7 @@
     "license": "MIT",
     "keywords": ["craftcms", "commerce", "gateway", "payments", "USDT"],
     "authors": [{"name": "Stapleport", "homepage": "https://stapleport.com"}],
+    "support": {"email": "agent@stapleport.com"},
     "require": {
         "php": "^8.2",
         "craftcms/cms": "^5.10",

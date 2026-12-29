@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.3 - 2026-12-29
+
+- Listed email first for plugin setup and testing questions.
+
 ## 1.0.2 - 2026-12-23
 
 - Finish an interrupted order after a verified notification when Commerce has already recorded the matching purchase.

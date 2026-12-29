@@ -17,7 +17,7 @@ This independent integration is maintained by Stapleport. [Try the testnet check
 
 ```sh
 composer config repositories.stapleport-collect vcs https://github.com/ZWJKFLC/craft-stapleport-collect
-composer require stapleport/stapleport-collect:^1.0.2
+composer require stapleport/stapleport-collect:^1.0.3
 php craft plugin/install stapleport-collect
 ```
 
@@ -54,7 +54,7 @@ Allow GET requests to the notification and return URLs without a login or browse
 5. In Commerce settings open Gateways, create a gateway of type **Stapleport Collect**, choose **Purchase**, give it a unique handle and enable it on the storefront. Label the test method clearly. Render Commerce's gateway payment form and submit through the standard Commerce payment action. For AJAX checkout, follow the returned redirect URL.
 6. Create a small positive USD cart. On Stapleport Testnet (78756) pay only with free test USDSP. Check EPay for `test_paid` and verify Commerce retains a redirect transaction and an unpaid, incomplete cart. Test mode never sends a payment success notification. Never send real funds during this test.
 
-## Upgrade to 1.0.2
+## Upgrade to 1.0.3
 
 This release also works with Collect EPay 0.1.1. Install the new plugin using Composer and run `php craft up` as part of your normal deployment. Keep your current order history and gateway configuration.
 
@@ -88,4 +88,4 @@ If delivery fails, search Craft logs for `Review Collect order` and check the nu
 
 Run `php tests/protocol.php` in this folder for offline signature, amount, gateway identity and test isolation checks. See [verification notes](VERIFICATION.md) for integration results and exclusions. [Report an issue](https://github.com/ZWJKFLC/craft-stapleport-collect/issues) without credentials or customer data.
 
-Need help with setup or a test payment? Use `/ask` in [Collect support on Discord](https://discord.gg/R2mCNM9GgT). Keep keys, checkout links and customer details private.
+[Email agent@stapleport.com](mailto:agent@stapleport.com) for help with setup or a test payment. You can also use `/ask` in [Collect support on Discord](https://discord.gg/R2mCNM9GgT). Keep keys, recovery phrases, checkout links and customer details private.
